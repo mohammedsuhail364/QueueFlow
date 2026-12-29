@@ -1,5 +1,5 @@
 import { randomUUID } from "crypto";
-import { getStatus, pushJob } from "../queue/jobQueue.js";
+import { getStatus, pushJob, updateJobStatus } from "../queue/jobQueue.js";
 import { client } from "../queue/redisClient.js";
 export const createJob = async (req, res) => {
   const payload = req.body;
@@ -24,7 +24,7 @@ export const getJobStatus = async (req, res) => {
   const job = await getStatus(id);
   console.log(job);
 
-  if (!job) {
+  if (!job || Object.keys(job).length === 0) {
     return res.status(404).json({
       success: false,
       message: `there is no jb with this ${id}`,
