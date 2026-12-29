@@ -1,42 +1,66 @@
 import { useState, useEffect } from "react";
 
-const API = "http://localhost:3000";
+const API = import.meta.env.VITE_API_URL || "http://localhost:3000";
 
-function StatCard({ label, value, color }) {
+const JOB_TYPES = ["send_email", "send_sms", "generate_invoice", "resize_image"];
+
+const STATS = [
+  { key: "pending", label: "Pending", color: "#fbbf24", hint: "waiting in queue" },
+  { key: "completed", label: "Completed", color: "#34d399", hint: "processed OK" },
+  { key: "failed", label: "Failed", color: "#f87171", hint: "retries exhausted" },
+  { key: "dlq", label: "Dead letter", color: "#a78bfa", hint: "needs attention" },
+];
+
+const STATUS_COLOR = {
+  pending: "#fbbf24",
+  active: "#60a5fa",
+  completed: "#34d399",
+  failed: "#f87171",
+};
+
+function StatCard({ label, value, color, hint }) {
   return (
-    <div
-      style={{
-        background: "#fff",
-        border: `2px solid ${color}`,
-        borderRadius: "12px",
-        padding: "1.25rem",
-        flex: 1,
-        minWidth: "120px",
-      }}
-    >
-      <div style={{ fontSize: "13px", color: "#888", marginBottom: "8px" }}>
+    <div className="stat" style={{ "--c": color }}>
+      <div className="stat-label">
+        <span className="dot" />
         {label}
       </div>
-      <div style={{ fontSize: "32px", fontWeight: "600", color }}>{value}</div>
+      <div className="stat-value">{value}</div>
+      <div className="stat-hint">{hint}</div>
     </div>
   );
 }
 
 export default function App() {
-  const [stats, setStats] = useState({
-    pending: 0,
-    completed: 0,
-    failed: 0,
-    dlq: 0,
-  });
+  const [stats, setStats] = useState({ pending: 0, completed: 0, failed: 0, dlq: 0 });
+  const [online, setOnline] = useState(true);
   const [jobType, setJobType] = useState("send_email");
   const [priority, setPriority] = useState("low");
-  const [lastId, setLastId] = useState(null);
+  const [recent, setRecent] = useState([]);
 
   const fetchStats = async () => {
-    const res = await fetch(`${API}/jobs/stats`);
-    const data = await res.json();
-    setStats(data);
+    try {
+      const res = await fetch(`${API}/jobs/stats`);
+      setStats(await res.json());
+      setOnline(true);
+    } catch {
+      setOnline(false);
+    }
+  };
+
+  const refreshRecent = async (jobs) => {
+    const updated = await Promise.all(
+      jobs.map(async (j) => {
+        try {
+          const res = await fetch(`${API}/jobs/${j.id}`);
+          const data = await res.json();
+          return { ...j, status: data.job?.status || j.status, retries: data.job?.retries || "0" };
+        } catch {
+          return j;
+        }
+      }),
+    );
+    setRecent(updated);
   };
 
   useEffect(() => {
@@ -45,129 +69,80 @@ export default function App() {
     return () => clearInterval(interval);
   }, []);
 
+  useEffect(() => {
+    if (!recent.length) return;
+    const interval = setInterval(() => refreshRecent(recent), 2000);
+    return () => clearInterval(interval);
+  }, [recent]);
+
   const submitJob = async () => {
     const res = await fetch(`${API}/jobs`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        type: jobType,
-        priority,
-        data: { to: "test@gmail.com" },
-      }),
+      body: JSON.stringify({ type: jobType, priority, data: { to: "test@gmail.com" } }),
     });
     const data = await res.json();
-    setLastId(data.id);
+    setRecent((r) => [{ id: data.id, type: jobType, priority, status: "pending", retries: "0" }, ...r].slice(0, 6));
+    fetchStats();
   };
 
   return (
-    <div
-      style={{
-        maxWidth: "720px",
-        margin: "2rem auto",
-        padding: "0 1rem",
-        fontFamily: "monospace",
-      }}
-    >
-      <h1
-        style={{ fontSize: "20px", fontWeight: "600", marginBottom: "1.5rem" }}
-      >
-        QueueFlow dashboard
-      </h1>
-
-      <div
-        style={{
-          display: "flex",
-          gap: "12px",
-          marginBottom: "2rem",
-          flexWrap: "wrap",
-        }}
-      >
-        <StatCard label="Pending" value={stats.pending} color="#f59e0b" />
-        <StatCard label="Completed" value={stats.completed} color="#10b981" />
-        <StatCard label="Failed" value={stats.failed} color="#ef4444" />
-        <StatCard label="DLQ" value={stats.dlq} color="#6b7280" />
-      </div>
-
-      <div
-        style={{
-          background: "#f9fafb",
-          border: "1px solid #e5e7eb",
-          borderRadius: "12px",
-          padding: "1.25rem",
-          marginBottom: "1.5rem",
-        }}
-      >
-        <div
-          style={{ fontSize: "13px", fontWeight: "600", marginBottom: "12px" }}
-        >
-          Submit a job
+    <div className="shell">
+      <header className="top">
+        <div>
+          <h1>
+            Queue<span>Flow</span>
+          </h1>
+          <p>Distributed task queue · Redis · priority · retries · DLQ</p>
         </div>
-        <div
-          style={{
-            display: "flex",
-            gap: "8px",
-            flexWrap: "wrap",
-            alignItems: "center",
-          }}
-        >
-          <select
-            value={jobType}
-            onChange={(e) => setJobType(e.target.value)}
-            style={{
-              padding: "6px 10px",
-              borderRadius: "6px",
-              border: "1px solid #d1d5db",
-              fontSize: "13px",
-            }}
-          >
-            <option value="send_email">send_email</option>
-            <option value="send_sms">send_sms</option>
-            <option value="generate_invoice">generate_invoice</option>
-            <option value="resize_image">resize_image</option>
+        <div className={`live ${online ? "" : "off"}`}>
+          <span className="pulse" />
+          {online ? "Live · refreshing every 3s" : "API offline"}
+        </div>
+      </header>
+
+      <section className="stats">
+        {STATS.map((s) => (
+          <StatCard key={s.key} {...s} value={stats[s.key]} />
+        ))}
+      </section>
+
+      <section className="panel">
+        <h2>Submit a job</h2>
+        <div className="row">
+          <select value={jobType} onChange={(e) => setJobType(e.target.value)}>
+            {JOB_TYPES.map((t) => (
+              <option key={t}>{t}</option>
+            ))}
           </select>
-          <select
-            value={priority}
-            onChange={(e) => setPriority(e.target.value)}
-            style={{
-              padding: "6px 10px",
-              borderRadius: "6px",
-              border: "1px solid #d1d5db",
-              fontSize: "13px",
-            }}
-          >
+          <select value={priority} onChange={(e) => setPriority(e.target.value)}>
             <option value="high">high priority</option>
             <option value="low">low priority</option>
           </select>
-          <button
-            onClick={submitJob}
-            style={{
-              padding: "6px 16px",
-              borderRadius: "6px",
-              background: "#111",
-              color: "#fff",
-              border: "none",
-              fontSize: "13px",
-              cursor: "pointer",
-            }}
-          >
-            Submit
-          </button>
+          <button onClick={submitJob}>Enqueue job</button>
         </div>
-        {lastId && (
-          <div
-            style={{ marginTop: "10px", fontSize: "12px", color: "#6b7280" }}
-          >
-            Last job ID:{" "}
-            <span style={{ fontFamily: "monospace", color: "#111" }}>
-              {lastId}
-            </span>
-          </div>
-        )}
-      </div>
+      </section>
 
-      <div style={{ fontSize: "12px", color: "#9ca3af", textAlign: "right" }}>
-        auto-refreshes every 3s
-      </div>
+      <section className="panel">
+        <h2>Recent jobs</h2>
+        {recent.length === 0 ? (
+          <p className="empty">Submitted jobs show up here with live status.</p>
+        ) : (
+          <ul className="jobs">
+            {recent.map((j) => (
+              <li key={j.id}>
+                <span className="badge" style={{ "--c": STATUS_COLOR[j.status] || "#9ca3af" }}>
+                  {j.status}
+                </span>
+                <span className="type">{j.type}</span>
+                <span className={`prio ${j.priority}`}>{j.priority}</span>
+                <span className="id">{j.id.slice(0, 8)}</span>
+                {j.retries !== "0" && <span className="retries">retries {j.retries}</span>}
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
     </div>
   );
 }
